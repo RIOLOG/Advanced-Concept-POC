@@ -1,0 +1,106 @@
+  # ── Docker Compose Version ─────────────────────────
+# version: '3.8'    
+
+# ── Services: Defines all containers to run. ───────────────────────────────────────
+services:
+
+
+
+  # ── Elasticsearch ──────────────────────────────────
+  elasticsearch:
+    # Which Docker image to download and run. We use the official Elasticsearch image from Elastic.
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+
+    # Custom container name. This is optional but makes it easier to identify the container.
+    container_name: quickbite-elasticsearch
+
+    # Elasticsearch needs some environment variables to configure itself. We set:
+    environment:
+      - discovery.type=single-node          # single node setup (not cluster)
+      - xpack.security.enabled=false        # disable security for local dev
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m     # limit memory to 512MB
+    ports:
+      - "9200:9200"                         # REST API port
+
+    # Logs survive restart/rebuild  
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data  # persist data
+
+    # Connects container to custom Docker network. This allows other containers to communicate with it using the service name (elasticsearch).
+    networks:
+      - elk-network
+
+     # Healthcheck to ensure Elasticsearch is up before other services try to connect 
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── Logstash ───────────────────────────────────────
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.11.0
+    container_name: quickbite-logstash
+    ports:
+      - "5044:5044"    # Beats input port
+      - "5000:5000"    # TCP input port (our services will send here)
+      - "9600:9600"    # Logstash monitoring API
+    volumes:
+      - ./logstash.conf:/usr/share/logstash/pipeline/logstash.conf  # our config
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy   # wait for elasticsearch to be ready
+    environment:
+      - LS_JAVA_OPTS=-Xms256m -Xmx256m   # limit memory
+
+  # ── Kibana ─────────────────────────────────────────
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.0
+    container_name: quickbite-kibana
+    ports:
+      - "5601:5601"    # Kibana UI port
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200  # connect to elasticsearch
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy   # wait for elasticsearch to be ready
+
+# ── Volumes ────────────────────────────────────────
+volumes:
+  elasticsearch_data:
+    driver: local
+
+# ── Networks ───────────────────────────────────────
+networks:
+  elk-network:
+    driver: bridge
+
+
+
+
+# Without depends_on:
+# → Kibana starts before Elasticsearch is ready
+# → Kibana can't connect → error 💥
+
+# With depends_on + condition: service_healthy:
+# → Logstash waits for Elasticsearch healthcheck ✅
+# → Kibana waits for Elasticsearch healthcheck ✅
+# → Everything starts in correct order ✅
+
+
+
+
+# Why xpack.security.enabled=false?
+# In production:
+# → Elasticsearch has security enabled
+# → needs username + password
+# → SSL certificates
+
+# For our local POC:
+# → security disabled → simpler setup
+# → no auth needed ✅
+# → NEVER do this in production ❌
